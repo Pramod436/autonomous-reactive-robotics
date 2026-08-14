@@ -1,4 +1,4 @@
-# Lingua Franca RP2040 Autonomous Robotics Suite
+# Autonomous Reactive Robotics Suite (RP2040)
 
 [![Language](https://img.shields.io/badge/Language-Lingua%20Franca%20%7C%20C-blue.svg)](https://lf-lang.org)
 [![Platform](https://img.shields.io/badge/Platform-RP2040%20%7C%20ARM%20Cortex--M0%2B-red.svg)](https://www.raspberrypi.com/products/rp2040/)
@@ -101,7 +101,7 @@ graph TD
 ## 📁 Repository Structure
 
 ```
-lingua-franca-autonomous-robotics/
+autonomous-reactive-robotics/
 ├── src/
 │   ├── lib/                       # Hardware Abstraction Layer (HAL)
 │   │   ├── Bump.lf                # Tactile bumper sensor reactor
@@ -233,7 +233,7 @@ Set the Pico SDK environment variable:
 export PICO_SDK_PATH="$(pwd)/pico-sdk"
 ```
 
-### Compiling a Lingua Franca Program
+### Compiling a Program
 Compile any `.lf` program with the `lfc` compiler:
 ```bash
 lfc src/07_autonomous_exploration/HillClimbSolution.lf
