@@ -1,0 +1,63 @@
+
+target C {
+    platform: {
+        name: "rp2040",
+        board: "pololu_3pi_2040_robot"
+    },
+    single-threaded: true,
+    keepalive: true
+};
+
+main reactor InterruptActionSolution {
+    physical action button_press;
+    state last_time: instant_t = 0;
+
+    preamble {=
+        #include "pico/stdlib.h"
+        #include "hardware/gpio.h"
+        #include "low_level_platform.h" 
+
+        static void* button_action_trigger = NULL;
+
+        void gpio_callback(uint gpio, uint32_t events) {
+            if (button_action_trigger != NULL) {
+                lf_schedule(button_action_trigger, 0);
+            }
+        }
+    =}
+
+    reaction(startup) -> button_press {=
+        stdio_init_all();
+
+        const uint BUTTON_A_PIN = 25;
+        button_action_trigger = button_press;
+
+        gpio_init(BUTTON_A_PIN);
+        gpio_set_dir(BUTTON_A_PIN, GPIO_IN);
+        gpio_pull_up(BUTTON_A_PIN);
+
+        gpio_set_irq_enabled_with_callback(
+            BUTTON_A_PIN,
+            GPIO_IRQ_EDGE_FALL,
+            true,
+            &gpio_callback
+        );
+
+        printf("Ready to schedule actions from button A presses.\n");
+    =}
+
+    reaction(button_press) {=
+        instant_t current_time = lf_time_logical();
+        if (self->last_time != 0) {
+            interval_t elapsed = current_time - self->last_time;
+            printf(
+                "Button A pressed, Time since last press: %lld ms\n",
+                elapsed / 1000000
+            );
+        } else {
+            printf("Button A pressed for the first time.\n");
+        }
+        self->last_time = current_time;
+    =}
+}
+

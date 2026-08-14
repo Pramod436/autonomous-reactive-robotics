@@ -1,0 +1,36 @@
+
+/**
+show pitch and roll in the LCD display
+ */
+target C {
+  platform: "RP2040",
+  single-threaded: true
+}
+
+
+
+preamble{=
+  #include <math.h>
+
+  #ifndef M_PI
+  #define M_PI 3.14
+  #endif
+  static void pitch_roll(double x,double y,double z,double *p,double *r){
+    *r = atan2(y,z)* (180.0 / M_PI);
+    *p = atan2(-x,sqrt(y*y+z*z))* (180.0 / M_PI);
+  }
+=}
+reactor Tilt {
+  input x: double
+  input y: double
+  input z: double
+  output pitch: double
+  output roll: double
+
+  reaction(x, y, z) -> pitch, roll {=
+    double p, r;
+    pitch_roll(x->value, y->value, z->value, &p, &r);
+    lf_set(pitch, p);
+    lf_set(roll, r);
+  =}
+}

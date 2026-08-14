@@ -1,0 +1,44 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+preamble {=
+  #include <stdio.h>
+  #include <pico/stdlib.h>
+  #include <hardware/gpio.h>
+
+  #define SIO_BASE 0xd0000000
+  #define SIO_GPIO_OUT_SET_OFFSET 0x014
+  #define SIO_GPIO_OUT_CLR_OFFSET 0x018
+
+  #define GPIO_SET_REG ((volatile uint32_t *)(SIO_BASE + SIO_GPIO_OUT_SET_OFFSET))
+  #define GPIO_CLR_REG ((volatile uint32_t *)(SIO_BASE + SIO_GPIO_OUT_CLR_OFFSET))
+=}
+
+main reactor {
+  timer t(0, 250 ms);
+  state led_on: bool = false;
+
+  reaction(startup) {=
+    gpio_init(PICO_DEFAULT_LED_PIN);
+    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT); 
+  =}
+
+  reaction(t) {=
+    self->led_on = !self->led_on;
+
+    uint32_t mask = (1u << PICO_DEFAULT_LED_PIN);
+
+    if (self->led_on) {
+      printf("LED State: ON\n");
+      *GPIO_SET_REG = mask;
+    } else {
+      printf("LED State: OFF\n");
+      *GPIO_CLR_REG = mask;
+    }
+  =}
+}

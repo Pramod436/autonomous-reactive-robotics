@@ -1,0 +1,179 @@
+target C {
+  platform: { name: "rp2040", board: "pololu_3pi_2040_robot" },
+  single-threaded: true
+}
+
+import Line from "../lib/Line.lf"
+import Display from "../lib/Display.lf"
+import Motors from "../lib/Motors.lf"
+import LineDetector from "HillLineDetectSolution.lf"
+
+/**
+ * We created a Reactor HillLineAvoider for modularity and ease of import, however did not end up using it in 
+ HillClimbSolution as it caused new problems which we did not have the time to resolve.
+ */
+reactor HillLineAvoider(
+  speed_back: float = -0.15,
+  speed_turn: float = 0.20,
+  time_back: time = 200 ms,
+  time_turn: time = 200 ms,
+  dark_threshold: int = 700
+) {
+  input reflect: uint16_t[5]
+  input enable: bool
+  
+  output active: bool
+  output left_power: float
+  output right_power: float
+  output label: string
+
+  detector = new LineDetector(dark_threshold = dark_threshold)
+  
+  state phase: int = 0 
+  state last_dir: int = 0 
+
+  logical action done_back
+  logical action done_turn
+  
+  preamble {= enum { IDLE=0, BACKING=1, TURNING=2 }; =}
+
+  reflect -> detector.reflect
+
+  // DETECTION: Runs every 100ms when sensors update
+  reaction(detector.left, detector.center, detector.right, enable) -> left_power, right_power, active, label, done_back {=
+  // We incorporated Keep Alive logic to make sure the sensors constantly keep checking for the edge lines.
+    
+    if (self->phase == BACKING) {
+        lf_set(active, true);
+        lf_set(left_power, self->speed_back);
+        lf_set(right_power, self->speed_back);
+        lf_set(label, "BACKING UP");
+        return; 
+    }
+    
+    if (self->phase == TURNING) {
+        lf_set(active, true);
+        float s = self->speed_turn;
+        if (self->last_dir == 1) { 
+            lf_set(left_power, s);
+            lf_set(right_power, -s);
+        } else { 
+            lf_set(left_power, -s);
+            lf_set(right_power, s);
+        }
+        lf_set(label, "TURNING");
+        return;
+    }
+
+    if (!enable->value || self->phase != IDLE) return;
+
+    bool L = detector.left->value;
+    bool C = detector.center->value;
+    bool R = detector.right->value;
+
+    if (L || C || R) {
+      // Back up
+      self->phase = BACKING;
+      lf_set(active, true);
+      
+      // Maintain Direction
+      int dir = 1; 
+      if (R && !L) dir = -1; 
+      self->last_dir = dir;
+
+      lf_set(label, "BACKING UP");
+      lf_set(left_power, self->speed_back);
+      lf_set(right_power, self->speed_back);
+      
+      lf_schedule(done_back, self->time_back);
+    }
+  =}
+
+  // Turn
+  reaction(done_back) -> left_power, right_power, label, done_turn, active {=
+    self->phase = TURNING;
+    lf_set(active, true); 
+    lf_set(label, "TURNING");
+    
+    float s = self->speed_turn;
+    if (self->last_dir == 1) {
+      lf_set(left_power, s);
+      lf_set(right_power, -s);
+    } else {
+      lf_set(left_power, -s);
+      lf_set(right_power, s);
+    }
+    lf_schedule(done_turn, self->time_turn);
+  =}
+
+  // Stop Turn
+  reaction(done_turn) -> active {=
+    self->phase = IDLE;
+    lf_set(active, false); 
+  =}
+}
+
+main reactor(
+  calibration_time: time = 10 s,
+  forward_speed: float = 0.20
+) {
+  line   = new Line()
+  disp   = new Display()
+  motors = new Motors()
+  avoider = new HillLineAvoider()
+
+  timer t(0, 100 msec)
+  timer end_calibration(calibration_time)
+  
+  state is_calibrating: bool = true
+
+  line.reflect -> avoider.reflect
+  reaction(startup) -> disp.line0, disp.line1 {=
+    lf_set(disp.line0, "CALIBRATING");
+    lf_set(disp.line1, "Roll over edges");
+  =}
+
+  reaction(end_calibration) -> line.calibrate {=
+    lf_set(line.calibrate, false);
+    self->is_calibrating = false;
+  =}
+
+  reaction(t) -> line.trigger, avoider.enable {=
+    lf_set(line.trigger, true);
+    
+    if (!self->is_calibrating) {
+      lf_set(avoider.enable, true);
+    } else {
+      lf_set(avoider.enable, false);
+    }
+  =}
+
+  reaction(avoider.label) -> disp.line0 {=
+    if (avoider.label->is_present) {
+      lf_set(disp.line0, avoider.label->value);
+    }
+  =}
+
+  reaction(line.reflect, avoider.active, avoider.left_power, avoider.right_power) 
+    -> motors.left_power, motors.right_power, disp.line1 {=
+    
+    //  Calibration Movement
+    if (self->is_calibrating) {
+      lf_set(motors.left_power, 0.20f); 
+      lf_set(motors.right_power, -0.20f);
+      return;
+    }
+
+    // Avoidance Maneuver
+    if (avoider.active->is_present && avoider.active->value) {
+      if (avoider.left_power->is_present)  lf_set(motors.left_power, avoider.left_power->value);
+      if (avoider.right_power->is_present) lf_set(motors.right_power, avoider.right_power->value);
+      return;
+    }
+
+    // Maintain Direction of Drive
+    lf_set(disp.line1, "Forward");
+    lf_set(motors.left_power, self->forward_speed);
+    lf_set(motors.right_power, self->forward_speed);
+  =}
+}

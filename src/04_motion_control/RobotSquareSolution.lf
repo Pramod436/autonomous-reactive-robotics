@@ -1,0 +1,153 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+import Display from "../lib/Display.lf";
+import Motors from "../lib/Motors.lf";
+import Encoders from "../lib/Encoders.lf";
+import GyroAngle from "../lib/IMU.lf";
+
+preamble {=
+  #include <math.h>
+  #include <stdio.h>
+
+
+  static float wrap360(float a) {
+    while (a >= 360.0f) a -= 360.0f;
+    while (a <    0.0f) a += 360.0f;
+    return a;
+  }
+  
+  static float angle_diff_shortest(float current, float base) {
+    float cur = wrap360(current);
+    float bas = wrap360(base);
+    float d = cur - bas;
+    if (d > 180.0f)  d -= 360.0f;
+    if (d < -180.0f) d += 360.0f;
+    return d;
+  }
+=}
+
+reactor AngleToDistance {
+  input angle: int32_t;
+  output distance: float;
+
+  state start_angle: int32_t = 0;
+  state initialized: bool = false;
+
+  preamble {=
+    #define WHEEL_DIAMETER 0.03175f
+    #define M_PI_F 3.14159265358979323846f
+    #define M_PER_DEGREE (M_PI_F * WHEEL_DIAMETER / 360.0f)
+  =}
+
+  reaction(angle) -> distance {=
+    if (!self->initialized) {
+      self->start_angle = angle->value;
+      self->initialized = true;
+    }
+    int32_t delta = angle->value - self->start_angle;
+    lf_set(distance, (float)delta * M_PER_DEGREE);
+  =}
+}
+
+
+reactor SquareDriver {
+  input dist: float;
+  input angle: float;
+
+  output left_power: float;
+  output right_power: float;
+  output label: string;
+
+
+  state current_dist:  float = 0.0;
+  state current_angle: float = 0.0;
+
+
+  state start_dist:    float = 0.0; 
+  state base_angle:    float = 0.0; 
+  state segment:       int   = 0;   
+  state drive_armed:   bool  = false; 
+  state turn_armed:    bool  = false; 
+
+
+  state SPEED_FWD:     float = 0.20;
+  state SPEED_TURN:    float = 0.10;
+  state LEG_DIST:      float = 0.50;
+  state TURN_DEG:      float = 90.0;
+  state TURN_TOL:      float = 2.0;
+
+ 
+  reaction(dist)  {= self->current_dist  = dist->value;  =}
+  reaction(angle) {= self->current_angle = angle->value; =}
+
+  
+  reaction(dist, angle) -> left_power, right_power, label {=
+    float d = self->current_dist;
+    float a = self->current_angle;
+
+    if ((self->segment % 2) == 0) {
+      
+      if (!self->drive_armed) {
+        self->start_dist = d;         
+        self->drive_armed = true;
+      }
+      lf_set(label, "DRIVE");
+      lf_set(left_power,  self->SPEED_FWD);
+      lf_set(right_power, self->SPEED_FWD);
+
+      if ((d - self->start_dist) >= self->LEG_DIST) {
+        self->base_angle = wrap360(a); 
+        self->turn_armed = false;      
+        self->drive_armed = false;    
+        self->segment = self->segment + 1; // try to turn
+      }
+    } else {
+      
+      if (!self->turn_armed) {
+        self->base_angle = wrap360(a); 
+        self->turn_armed = true;
+      }
+      lf_set(label, "TURN");
+      
+      lf_set(left_power,  -self->SPEED_TURN);
+      lf_set(right_power,  self->SPEED_TURN);
+
+      float delta = angle_diff_shortest(a, self->base_angle);
+      if (fabsf(delta) >= (self->TURN_DEG - self->TURN_TOL)) {
+        self->start_dist = d;           
+        self->drive_armed = false;      
+        self->turn_armed = false;       
+        self->segment = (self->segment + 1) & 7; 
+      }
+    }
+  =}
+}
+
+main reactor RobotSquareSolution {
+  timer t(0, 50 msec);  
+
+  motors    = new Motors();
+  display   = new Display();
+  encoders  = new Encoders();
+  gyro      = new GyroAngle();
+  dist_calc = new AngleToDistance();
+  driver    = new SquareDriver();
+
+  // Tick encoders/gyro
+  reaction(t) -> encoders.trigger, gyro.trigger {=
+    lf_set(encoders.trigger, true);
+    lf_set(gyro.trigger, true);
+  =}
+  encoders.left      -> dist_calc.angle;
+  dist_calc.distance -> driver.dist;
+  gyro.z             -> driver.angle;   
+
+  driver.left_power  -> motors.left_power;
+  driver.right_power -> motors.right_power;
+  driver.label       -> display.line0;
+}

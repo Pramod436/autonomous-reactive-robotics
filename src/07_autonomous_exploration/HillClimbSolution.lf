@@ -1,0 +1,286 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Display from "../lib/Display.lf"
+import Motors from "../lib/Motors.lf"
+import Accelerometer from "../lib/IMU.lf"
+import GyroAngle from "../lib/IMU.lf"
+import Line from "../lib/Line.lf"
+
+preamble {=
+  #include <math.h>
+  #include <stdio.h>
+
+  enum { MODE_FLAT=0, MODE_CLIMB=1, MODE_DESCEND=2 };
+=}
+
+reactor HillClimber {
+  input ax: float
+  input ay: float
+  input az: float
+  input angle: float
+  input reflect: uint16_t[5]
+
+  output left_power: float
+  output right_power: float
+  output label: string
+  output notify: string
+  output calibrate_line: bool
+
+  state base_angle: float = 0.0
+  state current_pitch: float = 0.0
+  state current_roll: float = 0.0
+  state current_gyro: float = 0.0
+  state confidence_counter: int = 0
+  state descend_confirmed: bool = false
+  state mode_memory: int = 0
+  state avoid_dir: int = 1
+
+ // Tuned Values below after extensive Trial and Error.
+  state LINE_THRESHOLD: uint16_t = 600
+  state PITCH_THRESHOLD_UP: float = 10.0
+  state PITCH_THRESHOLD_FLAT: float = 6.0
+  state TICKS_RAMP_DETECT: int = 10
+  state TICKS_TOP_STOP: int = 4
+  state TICKS_FINISH: int = 10
+
+  state SPEED_DRIVE: float = 0.20
+  state SPEED_CLIMB: float = 0.25
+  state SPEED_DESCEND: float = 0.15
+  state SPEED_TURN: float = 0.15      
+  state SPEED_BACK: float = -0.15
+
+  state LEFT_SCALE: float = 0.95
+  state RIGHT_SCALE: float = 1.0
+  state K_GYRO: float = 0.005
+
+  reaction(angle) {= self->current_gyro = angle->value; =}
+  reaction(ax, ay, az) {=
+    self->current_pitch = atan2(ax->value, az->value) * 57.296f;
+    self->current_roll  = atan2(ay->value, az->value) * 57.296f;
+  =}
+  
+  // CALIBRATION
+  initial mode CALIBRATE {
+    reaction(startup) -> label, notify {=
+      lf_set(label, "CALIBRATING");
+      lf_set(notify, "Move robot 10s");
+    =}
+
+    timer t_cal(0,50 msec)
+    reaction(t_cal) -> calibrate_line,left_power,right_power {=
+      lf_set(calibrate_line,true);
+      lf_set(left_power,0.0f);
+      lf_set(right_power,0.0f);
+    =}
+
+    timer done(10 sec)
+    reaction(done) -> reset(DRIVE_FLAT),calibrate_line,label,notify {=
+      lf_set(calibrate_line,false);
+      lf_set(label,"FLAT - FWD");
+      lf_set(notify,"");
+      lf_set_mode(DRIVE_FLAT);
+    =}
+  }
+  // Drive on flat surface
+  mode DRIVE_FLAT {
+    reaction(reflect) -> reset(AVOID_BACKUP) {=
+      uint16_t* v=reflect->value;
+      int TH=self->LINE_THRESHOLD;
+      bool L=(v[0]>TH)||(v[1]>TH);
+      bool C=(v[2]>TH);
+      bool R=(v[3]>TH)||(v[4]>TH);
+      if(L||C||R){
+        if(L&&!R)self->avoid_dir=1; else if(R&&!L)self->avoid_dir=-1; else self->avoid_dir=1;
+        self->mode_memory=MODE_FLAT;
+        lf_set_mode(AVOID_BACKUP);
+      }
+    =}
+
+    reaction(ax)->reset(CLIMBING),label,notify,left_power,right_power {=
+      lf_set(left_power,self->SPEED_DRIVE*self->LEFT_SCALE);
+      lf_set(right_power,self->SPEED_DRIVE*self->RIGHT_SCALE);
+      lf_set(label,"FLAT - FWD");
+      if(fabsf(self->current_pitch)>self->PITCH_THRESHOLD_UP)self->confidence_counter++;
+      else self->confidence_counter=0;
+      if(self->confidence_counter>self->TICKS_RAMP_DETECT){
+        lf_set(label,"CLIMBING!");
+        self->confidence_counter=0;
+        self->base_angle=self->current_gyro;
+        lf_set_mode(CLIMBING);
+      }
+    =}
+  }
+  // Climbing the ramp
+  mode CLIMBING {
+    reaction(reflect)->reset(AVOID_BACKUP){=
+      uint16_t* v=reflect->value;
+      int TH=self->LINE_THRESHOLD;
+      bool L=(v[0]>TH)||(v[1]>TH);
+      bool C=(v[2]>TH);
+      bool R=(v[3]>TH)||(v[4]>TH);
+      if(L||C||R){
+        if(L&&!R)self->avoid_dir=1; else if(R&&!L)self->avoid_dir=-1; else self->avoid_dir=1;
+        self->mode_memory=MODE_CLIMB;
+        lf_set_mode(AVOID_BACKUP);
+      }
+    =}
+
+    reaction(ax)->reset(TOP_STOP),label,notify,left_power,right_power {=
+      lf_set(left_power,self->SPEED_CLIMB*self->LEFT_SCALE);
+      lf_set(right_power,self->SPEED_CLIMB*self->RIGHT_SCALE);
+      lf_set(label,"CLIMBING");
+      if(fabsf(self->current_pitch)<self->PITCH_THRESHOLD_FLAT)self->confidence_counter++;
+      else self->confidence_counter=0;
+      if(self->confidence_counter>self->TICKS_TOP_STOP){
+        lf_set(notify,"REACHED TOP");
+        lf_set(left_power,0.0f);
+        lf_set(right_power,0.0f);
+        lf_set_mode(TOP_STOP);
+      }
+    =}
+  }
+  // Reaching Top flat surface, stopping and turning 180 degrees
+  mode TOP_STOP {
+    reaction(angle){=self->base_angle=angle->value;=}
+    timer wait_top(1 sec)
+    reaction(wait_top)->reset(TURN_AROUND),label,left_power,right_power{=
+      lf_set(label,"TURNING 180");
+      lf_set(left_power,-self->SPEED_TURN);
+      lf_set(right_power,self->SPEED_TURN);
+      lf_set_mode(TURN_AROUND);
+    =}
+  }
+
+  mode TURN_AROUND {
+    reaction(angle)->reset(DESCEND),label,notify,left_power,right_power{=
+      float diff=fabsf(angle->value-self->base_angle);
+      if(diff>=175.0f){
+        lf_set(label,"DESCENDING");
+        lf_set(notify,"");
+        lf_set(left_power,self->SPEED_DESCEND*self->LEFT_SCALE);
+        lf_set(right_power,self->SPEED_DESCEND*self->RIGHT_SCALE);
+        self->confidence_counter=0;
+        self->descend_confirmed=false;
+        lf_set_mode(DESCEND);
+      }
+    =}
+  }
+
+  // Starting descent off the ramp.
+
+  mode DESCEND {
+    reaction(reflect)->reset(AVOID_BACKUP){=
+      uint16_t* v=reflect->value;
+      int TH=self->LINE_THRESHOLD;
+      bool L=(v[0]>TH)||(v[1]>TH);
+      bool C=(v[2]>TH);
+      bool R=(v[3]>TH)||(v[4]>TH);
+      if(L||C||R){
+        if(L&&!R)self->avoid_dir=1; else if(R&&!L)self->avoid_dir=-1; else self->avoid_dir=1;
+        self->mode_memory=MODE_DESCEND;
+        lf_set_mode(AVOID_BACKUP);
+      }
+    =}
+
+    reaction(ax)->reset(FINISHED),label,notify,left_power,right_power{=
+      lf_set(left_power,self->SPEED_DESCEND*self->LEFT_SCALE);
+      lf_set(right_power,self->SPEED_DESCEND*self->RIGHT_SCALE);
+      lf_set(label,"DESCENDING");
+      if(!self->descend_confirmed){
+        if(fabsf(self->current_pitch)>self->PITCH_THRESHOLD_UP)self->confidence_counter++;
+        else self->confidence_counter=0;
+        if(self->confidence_counter>self->TICKS_RAMP_DETECT){
+          self->descend_confirmed=true;
+          self->confidence_counter=0;
+          lf_set(notify,"ON SLOPE");
+        }
+        return;
+      }
+      if(fabsf(self->current_pitch)<self->PITCH_THRESHOLD_FLAT)self->confidence_counter++;
+      else self->confidence_counter=0;
+      if(self->confidence_counter>self->TICKS_FINISH){
+        lf_set(notify,"HOME");
+        lf_set(left_power,0.0f);
+        lf_set(right_power,0.0f);
+        lf_set_mode(FINISHED);
+      }
+    =}
+  }
+
+  // Edge line avoidance logic to thwart falling danger.
+  mode AVOID_BACKUP {
+    timer back_done(300 msec)
+    reaction(reflect)->label,left_power,right_power{=
+      lf_set(label,"BACKING UP");
+      lf_set(left_power,self->SPEED_BACK);
+      lf_set(right_power,self->SPEED_BACK);
+    =}
+    reaction(back_done)->reset(AVOID_TURN){=lf_set_mode(AVOID_TURN);=}
+  }
+
+  mode AVOID_TURN {
+    timer turn_done(250 msec)   
+    reaction(reflect)->label,left_power,right_power{=
+      lf_set(label,"CORRECTING");
+      float s=self->SPEED_TURN;
+      if(self->avoid_dir==1){   // Left edge : small right turn
+        lf_set(left_power,s);
+        lf_set(right_power,-s);
+      }else{                    // Right edge : small left turn
+        lf_set(left_power,-s);
+        lf_set(right_power,s);
+      }
+    =}
+    reaction(turn_done)->reset(DRIVE_FLAT),reset(CLIMBING),reset(DESCEND),label,left_power,right_power{=
+      
+      lf_set(left_power,self->SPEED_DRIVE*self->LEFT_SCALE);
+      lf_set(right_power,self->SPEED_DRIVE*self->RIGHT_SCALE);
+      if(self->mode_memory==MODE_FLAT){
+        lf_set(label,"FLAT - FWD");
+        lf_set_mode(DRIVE_FLAT);
+      }else if(self->mode_memory==MODE_CLIMB){
+        lf_set(label,"CLIMBING!");
+        lf_set_mode(CLIMBING);
+      }else{
+        lf_set(label,"DESCENDING");
+        lf_set_mode(DESCEND);
+      }
+    =}
+  }
+
+  mode FINISHED { }
+}
+
+main reactor HillClimbSolution {
+  timer t(0,50 msec)
+  accel=new Accelerometer()
+  gyro=new GyroAngle()
+  line=new Line()
+  motors=new Motors()
+  display=new Display()
+  climber=new HillClimber()
+
+  reaction(t)->accel.trigger,gyro.trigger,line.trigger{=
+    lf_set(accel.trigger,true);
+    lf_set(gyro.trigger,true);
+    lf_set(line.trigger,true);
+  =}
+
+  accel.x->climber.ax
+  accel.y->climber.ay
+  accel.z->climber.az
+  gyro.z->climber.angle
+  line.reflect->climber.reflect
+
+  climber.left_power->motors.left_power
+  climber.right_power->motors.right_power
+  climber.label->display.line0
+  climber.notify->display.line1
+  climber.calibrate_line->line.calibrate
+}

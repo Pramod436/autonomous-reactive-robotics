@@ -1,0 +1,66 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Display from "../lib/Display.lf"
+import Encoders from "../lib/Encoders.lf" 
+
+preamble {=
+  #include <math.h>
+  #include <stdio.h>
+=}
+
+/**
+ Converting Angle to Distance
+ */
+reactor AngleToDistance {
+  input angle: int32_t      
+  output distance: string
+  
+  state start_angle: int32_t = 0 
+  state has_started: bool = false
+  
+  // Wheel diameter = 3.175 cm
+  preamble {=
+    #define WHEEL_DIAMETER 0.03175f
+    #define M_PER_DEGREE (M_PI * WHEEL_DIAMETER / 360.0f)
+  =}
+
+  reaction(angle) -> distance {=
+    
+    if (!self->has_started) {
+      self->start_angle = angle->value;
+      self->has_started = true;
+    }
+    int32_t angle_delta = angle->value - self->start_angle;
+    float dist_meters = (float)angle_delta * M_PER_DEGREE;
+    char* buffer = (char*)malloc(17); // 16 chars + null
+    snprintf(buffer, 17, "Dist: %.3f m", dist_meters);
+    lf_set(distance, buffer);
+  =}
+}
+
+main reactor RobotEncoderSolution {
+  
+  encoders = new Encoders()
+  display = new Display()
+  left_dist = new AngleToDistance()
+  right_dist = new AngleToDistance()
+
+  // A timer to periodically trigger the encoders (e.g., 10 times/sec)
+  timer t(0, 100 msec)
+  reaction(startup) -> display.line0 {=
+    lf_set(display.line0, "L/R Dist (m):");
+  =}
+  reaction(t) -> encoders.trigger {=
+    lf_set(encoders.trigger, true);
+  =}
+  encoders.left  -> left_dist.angle
+  encoders.right -> right_dist.angle
+  left_dist.distance  -> display.line1
+  right_dist.distance -> display.line2
+}

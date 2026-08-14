@@ -1,0 +1,84 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Line from "../lib/Line.lf"
+import Motors from "../lib/Motors.lf"
+import Display from "../lib/Display.lf"
+
+main reactor {
+  line = new Line()
+  motors = new Motors()
+  disp = new Display()
+  timer t(0, 10 ms)
+  timer end_calibration(10 s)
+  state calibrating: bool = true
+  state last_error: int = 0
+
+  reaction(startup) -> disp.line0, disp.line1, line.calibrate {=
+    lf_set(disp.line0, "CALIBRATING");
+    lf_set(disp.line1, "Move robot over track.");
+    lf_set(line.calibrate, true);
+  =}
+
+  reaction(end_calibration) -> line.calibrate, disp.line0, disp.line1 {=
+    lf_set(line.calibrate, false);
+    self->calibrating = false;
+    lf_set(disp.line0, "TRACK FOUND");
+    lf_set(disp.line1, "");
+  =}
+
+  reaction(t) -> line.trigger {=
+    lf_set(line.trigger, true);
+  =}
+
+  reaction(line.reflect) -> motors.left_power, motors.right_power, disp.line2 {=
+    if (self->calibrating) return;
+    
+    // After Manual Caliberation  
+    int32_t s0 = line.reflect->value[0];
+    int32_t s1 = line.reflect->value[1];
+    int32_t s2 = line.reflect->value[2];
+    int32_t s3 = line.reflect->value[3];
+    int32_t s4 = line.reflect->value[4];
+
+    // Weights calculated for each sensor to achieve smoothest curves: -2000, -1000, 0, 1000, 2000
+    int32_t numerator = -2000*s0 - 1000*s1 + 0*s2 + 1000*s3 + 2000*s4; // Single sensor value calculated to guide the robot.
+    int32_t denominator = s0 + s1 + s2 + s3 + s4; // Combined sensor value readings
+    
+    int32_t position = 0;
+    if (denominator > 0) {
+      position = numerator / denominator;
+    } else {
+        if (self->last_error > 0) position = 2000;
+        else position = -2000;
+    }
+    
+    self->last_error = position;
+
+    // Direction of planned travel.
+    if (position < -500) lf_set(disp.line2, "LEFT");
+    else if (position > 500) lf_set(disp.line2, "RIGHT");
+    else lf_set(disp.line2, "CENTER");
+
+    // Course correction based on sensor readings.
+    float base_speed = 0.1f;
+    float kp = 0.0001f; // After several rounds of trial and error.
+    float correction = position * kp;
+
+    float left = base_speed + correction;
+    float right = base_speed - correction;
+
+    if (left > 0.5f) left = 0.5f;
+    if (left < -0.5f) left = -0.5f;
+    if (right > 0.5f) right = 0.5f;
+    if (right < -0.5f) right = -0.5f;
+
+    lf_set(motors.left_power, left);
+    lf_set(motors.right_power, right);
+  =}
+}

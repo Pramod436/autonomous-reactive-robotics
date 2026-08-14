@@ -1,0 +1,75 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+import Line from "../lib/Line.lf"
+import Display from "../lib/Display.lf"
+/**
+ * We created a LineDetector reactor that could directly be imported to HillLineAvoidSolution for Modularity and ease, 
+ beside the main reactor.
+ */
+reactor LineDetector(dark_threshold: int = 700) {
+  input reflect: uint16_t[5]
+  
+  output left: bool
+  output center: bool
+  output right: bool
+  output line0: string
+  output line1: string
+
+  reaction(reflect) -> left, center, right, line0, line1 {=
+    const uint16_t* v = reflect->value;
+    const int TH = self->dark_threshold;
+    bool l = (v[0] >= TH) || (v[1] >= TH);
+    bool c = (v[1] >= TH) || (v[2] >= TH) || (v[3] >= TH);
+    bool r = (v[3] >= TH) || (v[4] >= TH);
+
+    lf_set(left, l);
+    lf_set(center, c);
+    lf_set(right, r);
+    static char l0[17];
+    static char l1[17];
+
+    if (l && r)      snprintf(l0, 17, "Left   Right");
+    else if (l)      snprintf(l0, 17, "Left");
+    else if (r)      snprintf(l0, 17, "Right");
+    else             snprintf(l0, 17, "                ");
+
+    if (c)           snprintf(l1, 17, "Center");
+    else             snprintf(l1, 17, "                ");
+    
+    if (l0[0] == ' ' && l1[0] == ' ') snprintf(l1, 17, "(Safe)");
+
+    lf_set(line0, l0);
+    lf_set(line1, l1);
+  =}
+}
+main reactor(calibration_time: time = 10 s) {
+  line = new Line()
+  disp = new Display()
+  detector = new LineDetector()
+
+  timer t(0, 100 msec)
+  timer end_calibration(calibration_time)
+  line.reflect -> detector.reflect
+
+  // 1. Initial display
+  reaction(startup) -> disp.line0, disp.line1 {=
+    lf_set(disp.line0, "CALIBRATING");
+    lf_set(disp.line1, "Roll over edges");
+  =}
+  reaction(end_calibration) -> line.calibrate {=
+    lf_set(line.calibrate, false);
+  =}
+
+  reaction(t) -> line.trigger {=
+    lf_set(line.trigger, true);
+  =}
+  reaction(detector.line0, detector.line1) -> disp.line0, disp.line1 {=
+    if (detector.line0->is_present) lf_set(disp.line0, detector.line0->value);
+    if (detector.line1->is_present) lf_set(disp.line1, detector.line1->value);
+  =}
+}

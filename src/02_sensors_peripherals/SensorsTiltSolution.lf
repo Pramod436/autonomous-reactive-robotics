@@ -1,0 +1,39 @@
+
+target C {
+  platform: "RP2040",
+  single-threaded: true
+}
+
+import Accelerometer from "../lib/IMU.lf"
+import Display from "../lib/Display.lf"
+import Tilt from "../lib/Tilt.lf"
+
+main reactor {
+  a = new Accelerometer()
+  d = new Display()
+  t = new Tilt()
+  
+  timer tm(0, 250 msec)
+
+  reaction(tm) -> a.trigger {=
+    lf_set(a.trigger, true);
+  =}
+
+  reaction(a.x, a.y, a.z) -> t.x, t.y, t.z {=
+    lf_set(t.x, a.x->value);
+    lf_set(t.y, a.y->value);
+    lf_set(t.z, a.z->value);
+  =}
+
+  reaction(t.pitch, t.roll) -> d.line0, d.line1 {=
+    static char line0_buffer[17];
+    static char line1_buffer[17];
+
+    snprintf(line0_buffer, 17, "Pitch: %6.1f C", t.pitch->value);
+    snprintf(line1_buffer, 17, "Roll:  %6.1f C", t.roll->value);
+
+    lf_set(d.line0, line0_buffer);
+    lf_set(d.line1, line1_buffer);
+  =}
+}
+

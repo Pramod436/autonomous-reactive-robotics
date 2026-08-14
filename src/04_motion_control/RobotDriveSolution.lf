@@ -1,0 +1,74 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Display from "../lib/Display.lf"
+import Motors from "../lib/Motors.lf"  
+
+reactor Robot {
+  input drive: bool       // Toggle mode.
+  output notify: string   // mode change.
+  output left: float      // left motor power
+  output right: float     // right motor power
+
+  reaction(startup) -> notify {=
+    lf_set(notify, "INIT");
+  =}
+
+  initial mode STOPPED {
+    
+    reaction(startup) -> left, right {=
+      lf_set(left, 0.0f);
+      lf_set(right, 0.0f);
+    =}
+    
+    reaction(drive) -> reset(DRIVING), notify, left, right {=
+      if (drive->value) {
+        lf_set(left, 0.1f);
+        lf_set(right, 0.1f);
+        
+        lf_set_mode(DRIVING);
+        lf_set(notify, "DRIVING");
+      }
+    =}
+  }
+
+  mode DRIVING {
+    
+    
+    reaction(drive) -> reset(STOPPED), notify, left, right {=
+      if (!drive->value) {
+        
+        lf_set(left, 0.0f);
+        lf_set(right, 0.0f);
+        
+        lf_set_mode(STOPPED);
+        lf_set(notify, "STOPPED");
+      }
+    =}
+  }
+}
+
+main reactor RobotDriveSolution {
+  timer t(0, 2 sec)
+  state drive: bool = false
+  
+  robot = new Robot()
+  display = new Display()
+  motors = new Motors() 
+
+  
+  robot.notify -> display.line0
+  robot.left -> motors.left_power
+  robot.right -> motors.right_power
+
+  reaction(t) -> robot.drive {=
+    lf_set(robot.drive, self->drive);
+    // Toggle the drive state variable for next time.
+    self->drive = !self->drive;
+  =}
+}

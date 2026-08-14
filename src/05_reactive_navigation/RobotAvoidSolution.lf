@@ -1,0 +1,155 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+import Display from "../lib/Display.lf";
+import Motors from "../lib/Motors.lf";
+import Encoders from "../lib/Encoders.lf";
+import GyroAngle from "../lib/IMU.lf";
+import Bump from "../lib/Bump.lf";
+
+preamble {=
+  #include <math.h>
+  #include <stdio.h>
+  static float wrap360(float a){while(a>=360.0f)a-=360.0f;while(a<0.0f)a+=360.0f;return a;}
+  static float angle_diff_shortest(float c,float b){
+    float d=wrap360(c)-wrap360(b);
+    if(d>180.0f)d-=360.0f; if(d<-180.0f)d+=360.0f; return d;
+  }
+=}
+
+/* angle to distance conversion */
+reactor AngleToDistance {
+  input angle: int32_t; output distance: float;
+  state start_angle: int32_t = 0; state initialized: bool = false;
+  preamble {=
+    #define WHEEL_DIAMETER 0.03175f
+    #define M_PER_DEGREE (3.14159265358979323846f*WHEEL_DIAMETER/360.0f)
+  =}
+  reaction(angle)->distance{=
+    if(!self->initialized){self->start_angle=angle->value;self->initialized=true;}
+    int32_t d=angle->value-self->start_angle;
+    lf_set(distance,(float)d*M_PER_DEGREE);
+  =}
+}
+
+/* Go Back on Bump */
+reactor AvoidSquareDriver {
+  input dist:float; input angle:float;
+  input bump_left:bool; input bump_right:bool;
+  output left_power:float; output right_power:float; output label:string;
+
+  state current_dist:float=0.0; state current_angle:float=0.0;
+  state leg_start:float=0.0; state base_angle:float=0.0;
+  state backup_start:float=0.0; state avoid_dir:int=0;
+
+  state SPEED_FWD:float=0.20; state SPEED_TURN:float=0.12;
+  state SPEED_BACK:float=0.15; state LEG_DIST:float=0.50;
+  state TURN_DEG:float=90.0;  state TURN_TOL:float=2.0;
+  state BACKUP_DIST:float=0.12; state AVOID_DEG:float=45.0;
+
+  reaction(dist){=self->current_dist=dist->value;=}
+  reaction(angle){=self->current_angle=angle->value;=}
+
+  /* robot modes */
+  initial mode DRIVE {
+    reaction(startup)->left_power,right_power,label{=
+      lf_set(left_power,self->SPEED_FWD);
+      lf_set(right_power,self->SPEED_FWD);
+      lf_set(label,"DRIVE");
+      self->leg_start=self->current_dist;
+    =}
+
+    /* Detecting bumps */
+    reaction(bump_left,bump_right)->reset(BACKUP){=
+      bool L=bump_left->is_present&&bump_left->value;
+      bool R=bump_right->is_present&&bump_right->value;
+      if(L||R){
+        self->avoid_dir=(L&&!R)?+1:-1;
+        self->backup_start=self->current_dist;
+        lf_set_mode(BACKUP);
+      }
+    =}
+
+    /* move for half a meter */
+    reaction(dist)->reset(TURN){=
+      if((self->current_dist-self->leg_start)>=self->LEG_DIST){
+        self->base_angle=wrap360(self->current_angle);
+        lf_set_mode(TURN);
+      }
+    =}
+  }
+
+  mode TURN {
+    reaction(startup)->left_power,right_power,label{=
+      lf_set(left_power,-self->SPEED_TURN);
+      lf_set(right_power,self->SPEED_TURN);
+      lf_set(label,"TURN 90");
+    =}
+    reaction(angle)->reset(DRIVE){=
+      float d=angle_diff_shortest(self->current_angle,self->base_angle);
+      if(fabsf(d)>=(self->TURN_DEG-self->TURN_TOL)){
+        self->leg_start=self->current_dist;
+        lf_set_mode(DRIVE);
+      }
+    =}
+  }
+
+  mode BACKUP {
+    reaction(startup)->left_power,right_power,label{=
+      lf_set(left_power,-self->SPEED_BACK);
+      lf_set(right_power,-self->SPEED_BACK);
+      lf_set(label,"BACKUP");
+      self->backup_start=self->current_dist;
+    =}
+    reaction(dist)->reset(AVOID_TURN){=
+      if((self->backup_start-self->current_dist)>=self->BACKUP_DIST){
+        self->base_angle=wrap360(self->current_angle);
+        lf_set_mode(AVOID_TURN);
+      }
+    =}
+  }
+
+  mode AVOID_TURN {
+    reaction(startup)->left_power,right_power,label{=
+      float lp=self->avoid_dir>0?-self->SPEED_TURN:self->SPEED_TURN;
+      float rp=self->avoid_dir>0? self->SPEED_TURN:-self->SPEED_TURN;
+      lf_set(left_power,lp); lf_set(right_power,rp);
+      lf_set(label,"AVOID TURN");
+    =}
+    reaction(angle)->reset(DRIVE){=
+      float target=wrap360(self->base_angle+self->avoid_dir*self->AVOID_DEG);
+      float d=angle_diff_shortest(self->current_angle,target);
+      if(fabsf(d)<=(self->TURN_TOL+1.0f)){
+        self->leg_start=self->current_dist;
+        lf_set_mode(DRIVE);
+      }
+    =}
+  }
+}
+
+main reactor RobotAvoidSolution {
+  timer t(0,50 msec);
+
+  motors=new Motors(); display=new Display();
+  encoders=new Encoders(); gyro=new GyroAngle();
+  bump=new Bump(); dist_calc=new AngleToDistance();
+  driver=new AvoidSquareDriver();
+
+  reaction(t)->encoders.trigger,gyro.trigger{=
+    lf_set(encoders.trigger,true); lf_set(gyro.trigger,true);
+  =}
+
+  encoders.left->dist_calc.angle;
+  dist_calc.distance->driver.dist;
+  gyro.z->driver.angle;
+  bump.left->driver.bump_left;
+  bump.right->driver.bump_right;
+
+  driver.left_power->motors.left_power;
+  driver.right_power->motors.right_power;
+  driver.label->display.line0;
+}

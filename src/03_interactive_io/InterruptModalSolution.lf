@@ -1,0 +1,105 @@
+
+target C {
+    platform: {
+        name: "rp2040",
+        board: "pololu_3pi_2040_robot"
+    },
+    single-threaded: true,
+    keepalive: true
+}
+
+import Display from "../lib/Display.lf"
+
+main reactor InterruptModalSolution {
+
+    physical action button_press
+    timer t_up(0, 500 msec)
+    timer t_down(0, 1000 msec)
+    state count: int = 0
+    display = new Display()
+
+    preamble {=
+        #include "pico/stdlib.h"
+        #include "hardware/gpio.h"
+        #include "pico/time.h"
+        #include "low_level_platform.h"
+
+        #define BUTTON_A_PIN 25
+        #define DEBOUNCE_INTERVAL_NS (200 * 1000 * 1000)
+
+        static void* button_action_trigger = NULL;
+        static instant_t last_press_time = 0;
+
+        void gpio_callback(uint gpio, uint32_t events) {
+            instant_t now = lf_time_physical();
+            if ((now - last_press_time) > DEBOUNCE_INTERVAL_NS) {
+                last_press_time = now;
+                if (button_action_trigger != NULL) {
+                    lf_schedule(button_action_trigger, 0);
+                }
+            }
+        }
+    =}
+
+
+    reaction(startup) -> button_press, display.line0, display.line1 {=
+        stdio_init_all();
+        sleep_ms(300);
+
+        gpio_init(BUTTON_A_PIN);
+        gpio_set_dir(BUTTON_A_PIN, GPIO_IN);
+        gpio_pull_up(BUTTON_A_PIN);
+
+        button_action_trigger = button_press;
+
+        sleep_ms(400);
+        gpio_set_irq_enabled_with_callback(
+            BUTTON_A_PIN,
+            GPIO_IRQ_EDGE_FALL,
+            true,
+            &gpio_callback
+        );
+
+        lf_set(display.line0, "MODE: UP");
+        lf_set(display.line1, "Count: 0");
+        printf("[LF] Startup complete. Interrupt enabled.\n");
+    =}
+
+    initial mode count_up {
+        reaction(t_up) -> display.line0, display.line1 {=
+            self->count++;
+            static char buf[32];
+            snprintf(buf, sizeof(buf), "Count: %d", self->count);
+
+            lf_set(display.line0, "MODE: UP");
+            lf_set(display.line1, buf);
+            printf("[LF] Up: %d\n", self->count);
+        =}
+
+        reaction(button_press) -> display.line0, display.line1, reset(count_down) {=
+            lf_set(display.line0, "MODE: DOWN");
+            lf_set(display.line1, "Switching...");
+            printf("[LF] Button pressed → DOWN mode.\n");
+            lf_set_mode(count_down);
+        =}
+    }
+
+    mode count_down {
+        reaction(t_down) -> display.line0, display.line1 {=
+            self->count--;
+            static char buf[32];
+            snprintf(buf, sizeof(buf), "Count: %d", self->count);
+
+            lf_set(display.line0, "MODE: DOWN");
+            lf_set(display.line1, buf);
+            printf("[LF] Down: %d\n", self->count);
+        =}
+
+        reaction(button_press) -> display.line0, display.line1, reset(count_up) {=
+            lf_set(display.line0, "MODE: UP");
+            lf_set(display.line1, "Switching...");
+            printf("[LF] Button pressed → UP mode.\n");
+            lf_set_mode(count_up);
+        =}
+    }
+}

@@ -1,0 +1,45 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Display from "../lib/Display.lf" ;
+
+preamble {=
+  #include <stdio.h>
+  #include <stdint.h>
+  #include <pico/stdlib.h>
+  #include <hardware/gpio.h>
+
+  #define BUTTON_A_PIN 25
+  #define SIO_BASE 0xd0000000
+  #define SIO_GPIO_IN_OFFSET 0x004
+  #define GPIO_IN_REG ((volatile uint32_t *)(SIO_BASE + SIO_GPIO_IN_OFFSET))
+=}
+
+main reactor {
+  timer t(0, 250 ms);
+  display = new Display();
+
+  reaction(startup) {=
+    gpio_init(BUTTON_A_PIN);
+    gpio_set_dir(BUTTON_A_PIN, GPIO_IN);
+    gpio_pull_up(BUTTON_A_PIN);
+  =}
+
+  reaction(t) -> display.line1 {=
+    char* msg;
+    uint32_t mask = (1u << BUTTON_A_PIN);
+
+    if (*GPIO_IN_REG & mask) {
+      msg = "not Pressed";
+    } else {
+      msg = "Pressed";
+    }
+    
+    lf_set(display.line1, msg);
+  =}
+}

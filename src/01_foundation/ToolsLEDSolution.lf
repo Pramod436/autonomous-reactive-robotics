@@ -1,0 +1,21 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import LED from "../lib/LED.lf"; 
+
+// Main reactor to blink the LED using the imported LED component.
+main reactor {
+  led = new LED();
+  timer t(0, 250 ms);
+  state is_on: bool = false;
+
+  reaction(t) -> led.set{=
+    self->is_on = !self->is_on;
+    lf_set(led.set, self->is_on);
+  =}
+}

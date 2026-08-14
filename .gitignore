@@ -1,0 +1,11 @@
+# Build directories and generated binaries
+bin/
+src-gen/
+build/
+
+# macOS system files
+.DS_Store
+
+# Temporary files
+*.tmp
+*.log
